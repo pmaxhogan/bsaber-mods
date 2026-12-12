@@ -113,11 +113,11 @@ jobs:
           echo "version=${base}.$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
       - name: Fetch game reference assemblies and dependency mods
         id: setup
-        # The action's first request (BeatMods /api/versions) started answering 404 on 2026-10-25;
-        # the fallback below does the same job without that endpoint. Keep the action so the pinned,
-        # maintained path is used again as soon as BeatMods is back.
+        # Needs v1.2.2 or later: older versions call the BeatMods v1 API, which went away on
+        # 2026-10-25. continue-on-error hides a failure here, so when this step shows an error
+        # annotation the build is running on the fallback below; look for a newer action release.
         continue-on-error: true
-        uses: nicoco007/setup-beat-saber@29858ed2348af295785a8383fc124b3a02cd42fb # v1.2.0
+        uses: nicoco007/setup-beat-saber@4fb0ff4577aec91667e0969509060d457489234f # v1.2.5
         with:
           project-path: ${{ github.workspace }}\src\MaxTweaks\MaxTweaks.csproj
       - name: Fetch game reference assemblies and dependency mods (fallback)

@@ -2,10 +2,11 @@
 #
 # Usage: pwsh -File scripts/ci/setup-beat-saber.ps1 -ProjectPath <csproj> -Path <dir>
 #
-# Does what the action does without the BeatMods "/api/versions" endpoint (which disappeared on
-# 2026-10-25 and made every CI build fail at that first request):
+# Does what the action does, from the same BeatMods API (v3), but fails at once when a dependency
+# is missing (the action only warns and leaves the build to fail on missing references):
 #   1. downloads nicoco007/BeatSaberReferenceAssemblies at tag v<GameVersion> (stripped game DLLs),
-#   2. downloads the latest BeatMods build of every <DependsOn> mod for that game version,
+#   2. downloads, for every <DependsOn> mod, the lowest BeatMods version that satisfies its range and
+#      supports that game version (the action takes the lowest too, so both use the same DLLs),
 #   3. writes BeatSaberDir / GameDirectory to $GITHUB_ENV (when set) so the build finds them.
 # GameVersion and DependsOn are read straight from the csproj (they are literals in this repo).
 # Runs locally too: point -Path at a scratch folder and build with -p:BeatSaberDir=<Path>\.
@@ -61,18 +62,23 @@ Write-Host "downloading reference assemblies v$gameVersion"
 Expand-ZipInto -Url "https://api.github.com/repos/nicoco007/BeatSaberReferenceAssemblies/zipball/refs/tags/v$gameVersion" -Headers $githubHeaders -Strip 2
 
 Write-Host "fetching BeatMods mods for $gameVersion"
-$mods = (Invoke-RestMethod -Uri "https://beatmods.com/api/mods?gameName=BeatSaber&gameVersion=$gameVersion" -Headers $headers).mods
+$api = 'https://beatmods.com/api/v3'
+$mods = Invoke-RestMethod -Uri "$api/mods?gameName=beatsaber&status=verified&status=unverified&status=queue&status=testing" -Headers $headers
 foreach ($name in ($deps.Keys | Sort-Object)) {
   $range = $deps[$name]
-  $entry = $mods | Where-Object { $_.mod.name -eq $name } | Select-Object -First 1
-  if (-not $entry) { throw "mod '$name' has no build for Beat Saber $gameVersion on BeatMods" }
-  $version = $entry.latest.modVersion
-  # The ranges in this repo are caret ranges; the latest build for the game version must share the major.
-  if ($range -match '^\^(\d+)\.' -and -not $version.StartsWith("$($Matches[1]).")) {
-    throw "$name $version on BeatMods does not satisfy '$range'"
-  }
-  Write-Host "downloading $name $version"
-  Expand-ZipInto -Url "https://beatmods.com/cdn/mod/$($entry.latest.zipHash).zip" -Headers $headers -Strip 0
+  # The ranges in this repo are caret ranges on a major >= 1: same major, not below the given version.
+  if ($range -notmatch '^\^([1-9]\d*\.\d+\.\d+)$') { throw "$name range '$range' is not a ^x.y.z range" }
+  $minimum = [version]$Matches[1]
+  $project = $mods | ForEach-Object { $_.project } | Where-Object { $_.nameId -eq $name } | Select-Object -First 1
+  if (-not $project) { throw "mod '$name' is not listed on BeatMods" }
+  $entry = (Invoke-RestMethod -Uri "$api/mods/$($project.id)" -Headers $headers).versions |
+    Where-Object { $_.semver -match '^\d+\.\d+\.\d+$' } |
+    Where-Object { ([version]$_.semver).Major -eq $minimum.Major -and [version]$_.semver -ge $minimum } |
+    Where-Object { @($_.supportedGameVersions | ForEach-Object { $_.version }) -contains $gameVersion } |
+    Sort-Object { [version]$_.semver } | Select-Object -First 1
+  if (-not $entry) { throw "mod '$name' has no build for Beat Saber $gameVersion satisfying '$range' on BeatMods" }
+  Write-Host "downloading $name $($entry.semver)"
+  Expand-ZipInto -Url $entry.downloadUrl -Headers $headers -Strip 0
   if ($name -eq 'BSIPA') {
     # IPA.exe moves these when it installs; the build references them from their installed places.
     foreach ($pair in @(@('IPA\Libs', 'Libs'), @('IPA\Data', 'Beat Saber_Data'))) {
